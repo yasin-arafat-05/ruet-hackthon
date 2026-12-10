@@ -84,7 +84,35 @@ async def version():
     return {"version": settings.app_version}
 
 
-@app.post("/decide")
+_EXAMPLE_START = {
+    "session_id": "S-DOCS-1", "seq": 1, "type": "SESSION_START",
+    "ts": "2026-12-10T22:00:00+06:00", "received_at": "2026-12-10T22:00:00+06:00",
+    "config": {
+        "night_start": "2026-12-10T22:00:00+06:00", "night_end": "2026-12-11T04:00:00+06:00",
+        "hold_capacity_per_hour": 5, "gap_timeout_ms": 1500,
+        "accounts": [{"account_id": "A-1", "customer_id": "C-1", "balance": 80000}],
+        "rules": {"version": "R-1", "default": {"decision": "APPROVE", "reason": "NONE"}, "rules": [
+            {"id": "R-1", "priority": 10, "enabled": True,
+             "text": "If the customer's SIM was swapped 60 minutes ago or less, hold it for the analysts "
+                     "as an account takeover, and keep checking the rest."}]}}}
+_CUSTOMER = {"id": "C-1", "segment": "SALARIED", "age_band": "26-35", "account_age_days": 1460,
+             "last_active_days": 1, "avg_monthly_out": 30000, "home_geo": "Dhaka"}
+_EXAMPLE_SWAP = {"session_id": "S-DOCS-1", "seq": 2, "type": "SIM_SWAP", "ts": "2026-12-10T22:10:00+06:00",
+                 "received_at": "2026-12-10T22:10:00+06:00", "customer": _CUSTOMER}
+_EXAMPLE_TRANSFER = {
+    "session_id": "S-DOCS-1", "seq": 3, "type": "TRANSFER", "ts": "2026-12-10T22:20:00+06:00",
+    "received_at": "2026-12-10T22:20:00+06:00", "customer": _CUSTOMER, "account_id": "A-1", "amount": 1000,
+    "rail": "NPSB", "device_id": "D-1", "geo": "Dhaka",
+    "counterparty": {"account_id": "X-9", "bank": "Other Bank", "name": "Payee", "first_seen": None}}
+
+
+@app.post("/decide", openapi_extra={"requestBody": {"required": True, "content": {"application/json": {
+    "schema": {"type": "object"},
+    "examples": {
+        "1_session_start": {"summary": "1. SESSION_START (English rule -> LLM)", "value": _EXAMPLE_START},
+        "2_sim_swap": {"summary": "2. SIM_SWAP", "value": _EXAMPLE_SWAP},
+        "3_transfer": {"summary": "3. TRANSFER -> expect HOLD", "value": _EXAMPLE_TRANSFER},
+    }}}}})
 async def decide(request: Request):
     try:
         ev = json.loads(await request.body(), parse_constant=_reject_constant)
