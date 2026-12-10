@@ -29,9 +29,14 @@ class IdempotencyCache:
             return
         import redis.asyncio as redis
 
-        self._redis = redis.from_url(settings.redis_url, decode_responses=True)
-        await self._redis.ping()
-        log.info("connected to redis")
+        try:
+            self._redis = redis.from_url(settings.redis_url, decode_responses=True)
+            await self._redis.ping()
+            log.info("connected to redis")
+        except Exception:
+            # Never let a cache problem take the service down: fall back to memory.
+            log.exception("redis unavailable, using in-memory idempotency cache")
+            self._redis = None
 
     async def close(self) -> None:
         if self._redis is not None:
@@ -67,6 +72,7 @@ class IdempotencyCache:
 class AuditLog:
     def __init__(self) -> None:
         self._pool = None
+        self._failed = False  # configured but could not connect -> /ready reports it
 
     async def connect(self) -> None:
         if not settings.database_url:
@@ -74,6 +80,18 @@ class AuditLog:
             return
         import asyncpg
 
+        try:
+            await self._open(asyncpg)
+            log.info("connected to postgres")
+        except Exception:
+            # The audit log is optional: the service must keep answering without it.
+            log.exception("postgres unavailable, audit log disabled")
+            self._failed = True
+            if self._pool is not None:
+                await self._pool.close()
+            self._pool = None
+
+    async def _open(self, asyncpg) -> None:
         self._pool = await asyncpg.create_pool(settings.database_url, min_size=1, max_size=5)
         async with self._pool.acquire() as conn:
             await conn.execute(
@@ -91,7 +109,6 @@ class AuditLog:
                 CREATE INDEX IF NOT EXISTS decisions_session_seq ON decisions (session_id, seq);
                 """
             )
-        log.info("connected to postgres")
 
     async def close(self) -> None:
         if self._pool is not None:
@@ -112,7 +129,7 @@ class AuditLog:
 
     async def ping(self) -> bool:
         if self._pool is None:
-            return True
+            return not self._failed
         try:
             return await self._pool.fetchval("SELECT 1") == 1
         except Exception:
