@@ -1,0 +1,99 @@
+# Night Watch stack
+#
+#   Local / CI (no TLS):   docker compose up -d --build app postgres redis
+#   Server (with TLS):     docker compose up -d            (after scripts/init-letsencrypt.sh once)
+#   Judge-like replay:     docker compose --profile grader run --rm grader
+#
+# The app image is built locally with `--build`, or pulled from GHCR on the server
+# (CI sets IMAGE / IMAGE_TAG in .env).
+
+name: nightwatch
+
+services:
+  app:
+    image: ${IMAGE:-ghcr.io/yasin-arafat-05/ruet-hackthon}:${IMAGE_TAG:-latest}
+    build:
+      context: .
+      args:
+        APP_VERSION: ${IMAGE_TAG:-dev}
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-nightwatch}:${POSTGRES_PASSWORD:-nightwatch}@postgres:5432/${POSTGRES_DB:-nightwatch}
+      REDIS_URL: redis://redis:6379/0
+      APP_VERSION: ${IMAGE_TAG:-dev}
+    ports:
+      - "127.0.0.1:8000:8000"   # only for local debugging / CI smoke test; public traffic goes via nginx
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-nightwatch}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nightwatch}
+      POSTGRES_DB: ${POSTGRES_DB:-nightwatch}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "volatile-lru"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./certbot/conf:/etc/letsencrypt:ro
+      - ./certbot/www:/var/www/certbot:ro
+    depends_on:
+      - app
+    # Reload every 6 h so renewed certificates are picked up.
+    command: ["/bin/sh", "-c", "while :; do sleep 6h; nginx -s reload; done & exec nginx -g 'daemon off;'"]
+
+  certbot:
+    image: certbot/certbot:latest
+    restart: unless-stopped
+    volumes:
+      - ./certbot/conf:/etc/letsencrypt
+      - ./certbot/www:/var/www/certbot
+    entrypoint: ["/bin/sh", "-c", "trap exit TERM; while :; do certbot renew --webroot -w /var/www/certbot --quiet; sleep 12h & wait $${!}; done"]
+
+  # Judge-like client: replays Night 0 against the app and compares every answer
+  # with the expected status/body, the way the organisers' grader does.
+  grader:
+    profiles: ["grader"]
+    image: python:3.12-slim
+    working_dir: /work
+    volumes:
+      - ./scripts:/work/scripts:ro
+      - ./problem_set:/work/problem_set:ro
+    environment:
+      TARGET_URL: http://app:8000
+    depends_on:
+      - app
+    command: ["python", "scripts/replay_night.py", "problem_set/Night_Watch_Night_0.json"]
+
+volumes:
+  pgdata:
+  redisdata:
