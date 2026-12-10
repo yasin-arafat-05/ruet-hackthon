@@ -21,6 +21,12 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-nightwatch}:${POSTGRES_PASSWORD:-nightwatch}@postgres:5432/${POSTGRES_DB:-nightwatch}
       REDIS_URL: redis://redis:6379/0
       APP_VERSION: ${IMAGE_TAG:-dev}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}   # rule compiler (English -> rules)
+      LLM_MODEL: ${LLM_MODEL:-claude-opus-5-5}
+      LLM_EFFORT: ${LLM_EFFORT:-low}
+      LLM_PROVIDER: ${LLM_PROVIDER:-anthropic}       # "deepseek" for cheap testing
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-chat}
     ports:
       - "127.0.0.1:8000:8000"   # only for local debugging / CI smoke test; public traffic goes via nginx
     depends_on:

@@ -40,13 +40,14 @@ jobs:
       - name: Build and start app + postgres + redis
         env:
           IMAGE_TAG: ${{ github.sha }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}   # optional: without it rules do not compile
         run: docker compose up -d --build --wait app postgres redis
       - name: Health / ready
         run: |
           curl -fsS http://127.0.0.1:8000/health
           curl -fsS http://127.0.0.1:8000/ready
       - name: Replay Night 0 (judge-like)
-        # Not --strict yet: the rule engine is still a stub. Add --strict once it passes.
+        # Not --strict: without the ANTHROPIC_API_KEY secret the English rules cannot be compiled.
         run: python3 scripts/replay_night.py problem_set/Night_Watch_Night_0.json --url http://127.0.0.1:8000
       - name: Logs on failure
         if: failure()

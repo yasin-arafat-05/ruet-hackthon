@@ -2,8 +2,21 @@
 
 FastAPI service for RUET CSE Fest 2K27 Mission 01 (`problem.md`). Judging summary: [JUDGING.md](JUDGING.md).
 
-> The rule engine is still a **stub** (`app/main.py → decide_event`). This repo currently
-> sets up the CI/CD, infra and contract skeleton.
+Night Watch is a real-time fraud rule engine: every bank event goes to `POST /decide` and gets one decision.
+
+| Module | Role |
+|---|---|
+| `app/main.py` | HTTP layer: JSON parsing, validation, session lookup |
+| `app/validation.py` | 400 error codes (§8.4) |
+| `app/engine.py` | Per-night state: seq-order buffer + gap timeout, ledger, holds, freezes, verdicts, decision pipeline (§10.2) |
+| `app/compiler.py` | English rule text → JSON rule with the Claude API (cached by text in memory + Redis) |
+| `app/rules.py` | Condition operators and ruleset evaluation |
+| `app/facts.py`, `app/keywords.py` | Built-in facts and the 49 features of the keyword table |
+
+Test rubric per judging dimension: [RUBRIC.md](RUBRIC.md).
+
+**AI tools used:** Claude Code (coding assistant); Claude API (`claude-opus-5-5`) compiles the English rules at runtime.
+**Libraries:** FastAPI, Uvicorn, anthropic, redis-py, asyncpg, pytest, httpx, ruff.
 
 ## Stack
 
@@ -40,12 +53,15 @@ test → integration → publish (main only) → deploy (main only)
 | `publish` | Pushes the image to GHCR, tagged with the commit SHA and `latest` |
 | `deploy` | SSH into the Azure VM, pull the image, restart, then check `https://…/version` shows the deployed commit |
 
-**Unit tests** (`tests/test_api.py`, no DB needed):
-- `/health` returns `{"status":"ok"}`
-- Bad JSON → `400 MALFORMED_JSON`
-- Missing field → `400 MISSING_FIELD`
-- Unknown type / session → `400 UNKNOWN_TYPE` / `UNKNOWN_SESSION`
-- Money and duplicates: credit, insufficient funds, a duplicate gets the same answer, a changed payload → `409 PAYLOAD_MISMATCH`
+**Unit tests** (`tests/`, 125 tests, no DB or API key needed; full list in [RUBRIC.md](RUBRIC.md)):
+- Validation: every 400 error code
+- Idempotency: duplicates, `409 PAYLOAD_MISMATCH`
+- Out-of-order: reordering, gap timeout, `409 STALE_SEQ`
+- Ledger: debits, holds, verdicts, internal transfers, freeze, hold capacity
+- Rule engine: every operator, missing-fact rules, priority, stop, default
+- Facts: all feature kinds and built-in facts
+- Concurrency and isolation: rush hour, parallel nights
+- Night 0 end to end
 
 **Integration tests** (real stack in Docker):
 - `/health` and `/ready` (Redis + Postgres connected)

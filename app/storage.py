@@ -38,6 +38,10 @@ class IdempotencyCache:
             log.exception("redis unavailable, using in-memory idempotency cache")
             self._redis = None
 
+    @property
+    def redis(self):
+        return self._redis
+
     async def close(self) -> None:
         if self._redis is not None:
             await self._redis.aclose()
