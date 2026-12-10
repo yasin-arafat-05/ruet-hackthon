@@ -428,3 +428,60 @@ def test_burst_30_no_double_spend_and_isolation():
     assert sum(r[1]["decision"] == "APPROVE" for r in b1) == 10
     assert sorted(r[1]["balance_after"] for r in b1)[0] == 0
     assert [r[1]["decision"] for r in b2] == ["APPROVE", "APPROVE", "DECLINE"]
+
+
+# =====================================================================================
+# 12. Round 2: the new compile budget / fallback code
+# =====================================================================================
+def test_rush_right_after_slow_rules_update(monkeypatch):
+    """30 concurrent money events while a RULES_UPDATE compiles for 9 s: every answer < 8 s,
+    allowed status, no double spend, and later events use the new rules once compiled."""
+    import time as _t
+    compiler.COMPILE_OVERRIDE = None
+    calls = {"n": 0}
+
+    async def comp(text):
+        calls["n"] += 1
+        if "R-NEW" in text:
+            await asyncio.sleep(9)
+        return json.loads(text)
+    monkeypatch.setattr(compiler, "compile_text", comp)
+    old = rule("R-OLD", TRUE, "HOLD", "MULE_ACTIVITY")
+    new = {"id": "R-NEW", "priority": 1, "enabled": True,
+           "text": json.dumps({"when": TRUE, "decision": "DECLINE", "reason": "MULE_ACTIVITY", "freeze": False,
+                               "stop": True, "_tag": "R-NEW"})}
+
+    async def f(c):
+        await c.post(start("S-RS", accounts={"A-1": 100000}, rules=[old], cap=100, gap_ms=1500))
+        await c.post(transfer("S-RS", 2, 1, 1))                 # old ruleset compiled + cached
+        await c.post(rules_update("S-RS", 3, 2, rules=[new]))
+        t0 = _t.monotonic()
+        res = await asyncio.gather(*[c.post(transfer("S-RS", s, s, 10000)) for s in range(33, 3, -1)])
+        dt = _t.monotonic() - t0
+        await asyncio.sleep(4)                                   # compile finishes
+        later = await c.post(transfer("S-RS", 34, 40, 1))
+        return res, dt, later
+    res, dt, later = arun(f)
+    assert dt < 8, dt
+    assert {r[0] for r in res} <= ALLOWED
+    held = sum(r[1]["decision"] in ("APPROVE", "HOLD") for r in res)
+    assert held <= 10                                             # 99999 left -> at most 9-10 reservations
+    assert later[1]["matched_rules"] == ["R-NEW"], later
+
+
+def test_duplicate_of_fallback_answer_is_identical(monkeypatch):
+    compiler.COMPILE_OVERRIDE = None
+
+    async def comp(text):
+        await asyncio.sleep(7)
+        return json.loads(text)
+    monkeypatch.setattr(compiler, "compile_text", comp)
+
+    async def f(c):
+        await c.post(start("S-FD", rules=[rule("R-1", TRUE, "HOLD", "MULE_ACTIVITY")]))
+        a = await c.post(transfer("S-FD", 2, 1, 100))            # fallback (default) after 6 s
+        await asyncio.sleep(2)                                    # compile done now
+        b = await c.post(transfer("S-FD", 2, 1, 100))
+        return a, b
+    a, b = arun(f)
+    assert a == b

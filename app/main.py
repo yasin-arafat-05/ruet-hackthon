@@ -75,7 +75,8 @@ async def ready():
     r, p = await cache.ping(), await audit.ping()
     ok = r and p
     return JSONResponse(status_code=200 if ok else 503,
-                        content={"status": "ok" if ok else "degraded", "redis": r, "postgres": p})
+                        content={"status": "ok" if ok else "degraded", "redis": r, "postgres": p,
+                                 "llm": compiler.status()})
 
 
 @app.get("/version")

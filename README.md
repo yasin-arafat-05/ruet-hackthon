@@ -15,7 +15,7 @@ Night Watch is a real-time fraud rule engine: every bank event goes to `POST /de
 
 Test rubric per judging dimension: [RUBRIC.md](RUBRIC.md).
 
-**AI tools used:** Claude Code (coding assistant); Claude API (`claude-opus-5-5`) compiles the English rules at runtime.
+**AI tools used:** Claude Code (coding assistant); an LLM compiles the English rules at runtime: DeepSeek `deepseek-flash` in production (`LLM_PROVIDER=deepseek`), Claude API `claude-opus-5-5` as the alternative (`LLM_PROVIDER=anthropic`).
 **Libraries and services:** FastAPI, Uvicorn, anthropic, httpx, redis-py, asyncpg, pytest, ruff; PostgreSQL, Redis, nginx, Docker, Let's Encrypt / certbot; DeepSeek API (optional, for testing the rule compiler).
 
 ## Stack

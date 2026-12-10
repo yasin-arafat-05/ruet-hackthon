@@ -68,6 +68,14 @@ Compilation rules:
 """
 
 _mem_cache: dict[str, dict] = {}
+STATUS = {"compiled": 0, "failed": 0, "last_error": None, "last_ms": None}
+
+
+def status() -> dict:
+    """For /ready: is the compiler configured, and why did it last fail (never shows the key)."""
+    key_env = "DEEPSEEK_API_KEY" if PROVIDER == "deepseek" else "ANTHROPIC_API_KEY"
+    return {"provider": PROVIDER, "model": DEEPSEEK_MODEL if PROVIDER == "deepseek" else MODEL,
+            "key_set": bool(os.getenv(key_env)), **STATUS}
 _client = None
 _http = None
 _redis = None
@@ -197,11 +205,16 @@ async def compile_ruleset(rs: dict) -> tuple[Ruleset, bool]:
             if COMPILE_OVERRIDE is not None:
                 obj = COMPILE_OVERRIDE(r["text"])
             else:
+                t0 = asyncio.get_running_loop().time()
                 obj = await compile_text(r["text"])
+                STATUS["last_ms"] = round((asyncio.get_running_loop().time() - t0) * 1000)
+            STATUS["compiled"] += 1
             return CompiledRule(r["id"], r["priority"], obj["when"], obj["decision"], obj["reason"],
                                 bool(obj.get("freeze", False)) and obj["decision"] == "DECLINE", obj["stop"])
-        except Exception:
+        except Exception as e:
             log.exception("could not compile rule %s", r.get("id"))
+            STATUS["failed"] += 1
+            STATUS["last_error"] = f"{type(e).__name__}: {e}"[:300]
             return None
 
     results = await asyncio.gather(*(one(r) for r in enabled))
