@@ -94,9 +94,9 @@ jobs:
       - name: Copy compose + nginx config to the server
         uses: appleboy/scp-action@v0.1.7
         with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USER }}
-          key: ${{ secrets.SSH_KEY }}
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USER || 'azureuser' }}
+          key: ${{ secrets.VM_SSH_KEY }}
           source: "docker-compose.yml,nginx.conf,scripts/"
           target: "~/nightwatch"
       - name: Pull new image and restart
@@ -106,9 +106,9 @@ jobs:
           GHCR_USER: ${{ github.actor }}
           TAG: ${{ github.sha }}
         with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USER }}
-          key: ${{ secrets.SSH_KEY }}
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USER || 'azureuser' }}
+          key: ${{ secrets.VM_SSH_KEY }}
           envs: GHCR_TOKEN,GHCR_USER,TAG
           script: |
             set -e
