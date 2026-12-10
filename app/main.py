@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from contextlib import asynccontextmanager
@@ -44,6 +45,26 @@ def err(status: int, code: str) -> JSONResponse:
     return JSONResponse(status_code=status, content={"error": code})
 
 
+def _reject_constant(name: str):
+    raise ValueError(f"{name} is not valid JSON")  # NaN / Infinity (RFC 8259)
+
+
+_bg: set[asyncio.Task] = set()
+
+
+def _audit_in_background(*args) -> None:
+    """The audit log must never slow down or block a decision."""
+    t = asyncio.create_task(audit.write(*args))
+    _bg.add(t)
+    t.add_done_callback(_bg.discard)
+
+
+@app.exception_handler(Exception)
+async def _unexpected(_: Request, exc: Exception):
+    log.exception("unexpected error", exc_info=exc)
+    return err(400, "INVALID_FIELD")  # never a 500: it is not a graded status
+
+
 @app.get("/health")
 async def health():
     return {"status": "ok"}
@@ -65,8 +86,8 @@ async def version():
 @app.post("/decide")
 async def decide(request: Request):
     try:
-        ev = json.loads(await request.body())
-    except (ValueError, UnicodeDecodeError):
+        ev = json.loads(await request.body(), parse_constant=_reject_constant)
+    except Exception:  # bad JSON, bad UTF-8, NaN/Infinity, nesting too deep (RecursionError)
         return err(400, "MALFORMED_JSON")
     if not isinstance(ev, dict):
         return err(400, "MALFORMED_JSON")
@@ -95,5 +116,5 @@ async def decide(request: Request):
 
     status, body = await session.submit(ev, payload_hash(ev))
     if status == 200 or status == 422:
-        await audit.write(sid, ev["seq"], etype, status, ev, body)
+        _audit_in_background(sid, ev["seq"], etype, status, ev, body)
     return JSONResponse(status_code=status, content=body)

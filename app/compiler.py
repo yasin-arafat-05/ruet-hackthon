@@ -27,7 +27,7 @@ MODEL = os.getenv("LLM_MODEL", "claude-opus-5-5")
 DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
 DEEPSEEK_BASE_URL = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
 EFFORT = os.getenv("LLM_EFFORT", "low")          # latency matters: compile counts toward 8 s
-CALL_TIMEOUT = float(os.getenv("LLM_TIMEOUT_S", "20"))
+CALL_TIMEOUT = float(os.getenv("LLM_TIMEOUT_S", "15"))  # the engine never waits more than 6 s anyway
 
 SPEC = (Path(__file__).parent / "rule_language.md").read_text(encoding="utf-8")
 
@@ -81,7 +81,7 @@ def set_redis(r) -> None:
 def _get_client():
     global _client
     if _client is None:
-        _client = anthropic.AsyncAnthropic(timeout=CALL_TIMEOUT, max_retries=1)
+        _client = anthropic.AsyncAnthropic(timeout=CALL_TIMEOUT, max_retries=0)
     return _client
 
 

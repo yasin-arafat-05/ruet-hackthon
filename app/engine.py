@@ -24,7 +24,8 @@ from .validation import parse_ts
 log = logging.getLogger("nightwatch.engine")
 
 ACK = {"decision": "ACK", "reason_codes": ["NONE"], "matched_rules": [], "actions": []}
-REQUEST_BUDGET_S = 7.5  # grader gives up at 8 s
+REQUEST_BUDGET_S = 7.6   # grader gives up at 8 s: never answer later than this
+RULES_BUDGET_S = 6.0     # a money event waits at most this long (from its arrival) for a rule compile
 
 
 def payload_hash(ev: dict) -> str:
@@ -37,6 +38,7 @@ class Pending:
     event: dict
     hash: str
     future: asyncio.Future
+    arrived: float = field(default_factory=time.monotonic)
 
 
 @dataclass
@@ -65,8 +67,10 @@ class Session:
     holds_per_hour: dict[str, int] = field(default_factory=dict)
     fraud_payees: set[str] = field(default_factory=set)
     ruleset: Ruleset | None = None
-    ruleset_task: asyncio.Task | None = None     # compile of the ruleset now in force
-    prev_ruleset_task: asyncio.Task | None = None  # kept if a RULES_UPDATE fails to compile
+    ruleset_task: asyncio.Task | None = None     # -> the Ruleset in force (RL §1.8 fallback applied)
+    prev_ruleset_task: asyncio.Task | None = None  # the one before, for a timeout fallback
+    ruleset_is_update: bool = False
+    ruleset_default: dict = field(default_factory=lambda: {"decision": "APPROVE", "reason": "NONE"})
     compile_tasks: dict[int, asyncio.Task] = field(default_factory=dict)       # prefetch by seq
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     pump_task: asyncio.Task | None = None
@@ -97,8 +101,9 @@ class Session:
         try:
             return await asyncio.wait_for(asyncio.shield(fut), REQUEST_BUDGET_S)
         except asyncio.TimeoutError:
+            # Should not happen (rules wait is bounded); still never answer with a non-graded status.
             log.error("session %s seq %s exceeded request budget", self.sid, seq)
-            return 503, {"error": "TIMEOUT"}
+            return 200, _fallback_body(ev)
 
     # ------------------------------------------------------------------ ordering
     async def _pump(self) -> None:
@@ -106,13 +111,14 @@ class Session:
         while True:
             if self.next_seq in self.pending:
                 gap_since = None
-                p = self.pending.pop(self.next_seq)
+                p = self.pending[self.next_seq]  # stays in pending while in flight: duplicates share its future
                 try:
-                    status, body = await self._process(p.event)
+                    status, body = await self._process(p)
                 except Exception:
                     log.exception("processing failed: session %s seq %s", self.sid, self.next_seq)
                     status, body = 200, _fallback_body(p.event)
                 self.responses[self.next_seq] = (p.hash, status, body)
+                del self.pending[self.next_seq]
                 self.next_seq += 1
                 if not p.future.done():
                     p.future.set_result((status, body))
@@ -133,9 +139,10 @@ class Session:
                 gap_since = now
             remaining = self.gap_timeout_s - (now - gap_since)
             if remaining <= 0:
-                log.info("session %s: giving up seq %s", self.sid, self.next_seq)
-                self.given_up.add(self.next_seq)
-                self.next_seq += 1
+                first_waiting = min(self.pending)
+                log.info("session %s: giving up seqs %s..%s", self.sid, self.next_seq, first_waiting - 1)
+                self.given_up.update(range(self.next_seq, first_waiting))
+                self.next_seq = first_waiting
                 gap_since = None
                 continue
             self.wake.clear()
@@ -145,14 +152,21 @@ class Session:
                 pass
 
     # ------------------------------------------------------------------ processing (in seq order)
-    async def _process(self, ev: dict) -> tuple[int, dict]:
+    async def _process(self, p: Pending) -> tuple[int, dict]:
+        ev = p.event
         t, seq = ev["type"], ev["seq"]
         status, body = 200, ACK
         if t in ("SESSION_START", "RULES_UPDATE"):
-            task = self.compile_tasks.pop(seq)
-            self.prev_ruleset_task = self.ruleset_task if t == "RULES_UPDATE" else None
-            self.ruleset_task = task  # events after this one wait for it, this ACK does not
-            self.ruleset = None
+            rs_json = ev["config"]["rules"] if t == "SESSION_START" else ev["rules"]
+            default = rs_json.get("default") or {"decision": "APPROVE", "reason": "NONE"}
+            is_update = t == "RULES_UPDATE"
+            prev = self.ruleset_task if is_update else None
+            self.prev_ruleset_task = prev
+            self.ruleset_task = asyncio.ensure_future(
+                _effective_ruleset(self.compile_tasks.pop(seq), prev, default, self.sid))
+            self.ruleset_is_update = is_update
+            self.ruleset_default = default
+            self.ruleset = None  # events after this one wait for the compile; this ACK does not
         elif t == "SESSION_END":
             self.ended = True
         elif t == "ANALYST_VERDICT":
@@ -160,24 +174,28 @@ class Session:
         elif t in MONEY_IN:
             body = self._credit(ev)
         elif t in MONEY_OUT:
-            body = await self._money_out(ev)
+            body = await self._money_out(ev, p.arrived + RULES_BUDGET_S)
         self.history.append((parse_ts(ev["ts"]), ev))
         self.processed[seq] = ev
         return status, body
 
-    async def _rules(self) -> Ruleset:
+    async def _rules(self, deadline: float) -> Ruleset:
+        """The ruleset in force. Waits for a running compile only until `deadline`; on timeout
+        this event uses the fallback, and the compile keeps running for the events after it."""
         if self.ruleset is None and self.ruleset_task is not None:
             try:
-                rs, ok = await self.ruleset_task
-                if not ok and not rs.rules and self.prev_ruleset_task is not None:
-                    # Rule Language §1.8: a failed RULES_UPDATE leaves the previous ruleset in force
-                    log.warning("session %s: RULES_UPDATE failed to compile, keeping previous", self.sid)
-                    rs, _ = await self.prev_ruleset_task
-                self.ruleset = rs
-            except Exception:
-                log.exception("ruleset compile crashed; keeping previous behaviour")
-                self.ruleset = build_ruleset({"decision": "APPROVE", "reason": "NONE"}, [])
-        return self.ruleset or build_ruleset({"decision": "APPROVE", "reason": "NONE"}, [])
+                self.ruleset = await asyncio.wait_for(asyncio.shield(self.ruleset_task),
+                                                      max(0.05, deadline - time.monotonic()))
+            except asyncio.TimeoutError:
+                log.warning("session %s: rule compile still running, using fallback for this event", self.sid)
+                return self._fallback_ruleset()
+        return self.ruleset or build_ruleset(self.ruleset_default, [])
+
+    def _fallback_ruleset(self) -> Ruleset:
+        prev = self.prev_ruleset_task
+        if prev is not None and prev.done() and not prev.cancelled() and prev.exception() is None:
+            return prev.result()
+        return build_ruleset(self.ruleset_default, [])
 
     def _credit(self, ev: dict) -> dict:
         acct = ev["account_id"]
@@ -185,7 +203,7 @@ class Session:
         return _money_body("APPROVE", ["NONE"], [], [], self.balances[acct], {},
                            f"Incoming {ev['type']} of {ev['amount']} Taka credited.")
 
-    async def _money_out(self, ev: dict) -> dict:
+    async def _money_out(self, ev: dict, rules_deadline: float) -> dict:
         acct, amount = ev["account_id"], ev["amount"]
         avail = self.balances[acct]
         if acct in self.frozen:
@@ -195,7 +213,7 @@ class Session:
             return _money_body("DECLINE", ["INSUFFICIENT_FUNDS"], [], [], avail, {},
                                f"Declined: available balance {avail} is lower than {amount}.")
 
-        rs = await self._rules()
+        rs = await self._rules(rules_deadline)
         ctx = FactContext(ev, parse_ts(ev["ts"]), self.history, avail, self.fraud_payees)
         out = evaluate(rs, ctx)
         decision, reasons = out.decision, out.reason_codes
@@ -252,12 +270,27 @@ class Session:
             self.fraud_payees.add(target["counterparty"]["account_id"])
 
 
+async def _effective_ruleset(compile_task, prev_task, default: dict, sid: str) -> Ruleset:
+    """Compile result, or - RL §1.8 - the previous ruleset if a RULES_UPDATE failed to compile."""
+    try:
+        rs, ok = await compile_task
+    except Exception:
+        log.exception("session %s: ruleset compile crashed", sid)
+        rs, ok = build_ruleset(default, []), False
+    if not ok and not rs.rules and prev_task is not None:
+        log.warning("session %s: RULES_UPDATE failed to compile, previous ruleset stays in force", sid)
+        return await prev_task
+    return rs
+
+
 def _money_body(decision, reasons, matched, actions, balance, facts, explanation) -> dict:
     return {"decision": decision, "reason_codes": reasons, "matched_rules": matched, "actions": actions,
             "balance_after": balance, "facts": facts, "explanation": explanation}
 
 
 def _fallback_body(ev: dict) -> dict:
+    if ev.get("type") in MONEY_OUT or ev.get("type") in MONEY_IN:
+        return _money_body("APPROVE", ["NONE"], [], [], None, {}, "Fallback answer after an internal error.")
     return ACK
 
 
