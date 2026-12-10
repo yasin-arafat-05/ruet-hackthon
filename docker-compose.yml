@@ -26,7 +26,7 @@ services:
       LLM_EFFORT: ${LLM_EFFORT:-low}
       LLM_PROVIDER: ${LLM_PROVIDER:-anthropic}       # "deepseek" for cheap testing
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
-      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-chat}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-flash}
     ports:
       - "127.0.0.1:8000:8000"   # only for local debugging / CI smoke test; public traffic goes via nginx
     depends_on:

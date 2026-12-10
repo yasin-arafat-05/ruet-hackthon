@@ -24,7 +24,7 @@ log = logging.getLogger("nightwatch.compiler")
 # LLM_PROVIDER: "anthropic" (default, final) or "deepseek" (cheap, for testing)
 PROVIDER = os.getenv("LLM_PROVIDER", "anthropic").lower()
 MODEL = os.getenv("LLM_MODEL", "claude-opus-5-5")
-DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
+DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-flash")  # the cheap model
 DEEPSEEK_BASE_URL = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
 EFFORT = os.getenv("LLM_EFFORT", "low")          # latency matters: compile counts toward 8 s
 CALL_TIMEOUT = float(os.getenv("LLM_TIMEOUT_S", "15"))  # the engine never waits more than 6 s anyway
@@ -108,13 +108,15 @@ async def _call_deepseek(text: str) -> dict:
         raise ValueError("DEEPSEEK_API_KEY is not set")
     r = await _get_http().post("/chat/completions", headers={"Authorization": f"Bearer {key}"}, json={
         "model": DEEPSEEK_MODEL,
+        "thinking": {"type": "disabled"},  # thinking is on by default: slower and dearer
         "temperature": 0,
         "max_tokens": 2000,
         "response_format": {"type": "json_object"},
         "messages": [{"role": "system", "content": SYSTEM},
                      {"role": "user", "content": f"Rule text:\n{text}"}],
     })
-    r.raise_for_status()
+    if r.status_code != 200:
+        raise ValueError(f"DeepSeek HTTP {r.status_code}: {r.text[:300]}")  # 401 bad key, 402 no balance
     return _extract_json(r.json()["choices"][0]["message"]["content"])
 
 
